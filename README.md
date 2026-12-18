@@ -58,4 +58,5 @@ Khudaynazarov Sunnatbek (requirements, sensor circuit), Madrakhimov Feruzbek (al
 ## Files
 
 - `docs/Smart_Helmet_presentation.pdf` - final presentation
+- `docs/Smart_Helmet_project_plan.pdf` - project plan (overview, alert behaviour, 6-week schedule, key process)
 - `images/` - key slides and prototype photo
