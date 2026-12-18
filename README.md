@@ -40,6 +40,21 @@ Simulated first in Tinkercad, then built on a breadboard with the same pins and 
 
 ![Wiring](images/wiring.jpg)
 
+## Firmware
+
+`firmware/Smart_Helmet/Smart_Helmet.ino` (Arduino UNO R4 WiFi):
+
+- non-blocking loop: each sensor is read at most every 60 ms, sound patterns are timed with `millis()`
+- startup calibration of the floor distance (10 readings), then a ready beep
+- modes `IDLE`, `FRONT_BEEP`, `FRONT_CONTINUOUS`, `DOWN_ALARM` (drop-off has highest priority)
+- Serial Monitor (115200 baud) prints front distance, down distance, baseline and current mode every 250 ms
+
+To run: open the sketch in Arduino IDE, select the UNO R4 WiFi board, upload, and keep the helmet level for the first second while it calibrates.
+
+## 3D model
+
+`3d-model/Smart_Helmet_3D_Viewer.html` is an interactive 3D model of the helmet (three.js). Download it and open it in a browser: drag to rotate, scroll to zoom, and use the buttons for side, front, rear and inside views.
+
 ## Testing
 
 A test passes when the buzzer pattern and the Serial Monitor mode match the expected values (front 10 cm, front 100 cm to 25 cm, no echo, drop-off +30 cm, boundary values at 20 and 150 cm).
@@ -57,6 +72,8 @@ Khudaynazarov Sunnatbek (requirements, sensor circuit), Madrakhimov Feruzbek (al
 
 ## Files
 
+- `firmware/Smart_Helmet/Smart_Helmet.ino` - Arduino code
+- `3d-model/Smart_Helmet_3D_Viewer.html` - interactive 3D model of the helmet
 - `docs/Smart_Helmet_presentation.pdf` - final presentation
 - `docs/Smart_Helmet_project_plan.pdf` - project plan (overview, alert behaviour, 6-week schedule, key process)
 - `images/` - key slides and prototype photo

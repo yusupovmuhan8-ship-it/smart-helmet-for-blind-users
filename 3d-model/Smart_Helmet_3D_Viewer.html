@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Smart Helmet 3D model - Team FAMS</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#EDF2F6;font-family:system-ui,Arial,sans-serif}
+#hint{position:fixed;left:18px;top:14px;color:#102C40;font-size:14px;line-height:1.4;pointer-events:none}
+#hint b{font-size:18px;display:block}
+#bar{position:fixed;left:18px;bottom:16px;display:flex;gap:8px}
+#bar button{background:#102C40;color:#DBFF00;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<div id="hint"><b>Smart Helmet for Blind Users</b>Team FAMS · drag to rotate, scroll to zoom, right-drag to pan</div>
+<div id="bar"><button data-v="hero">3/4 view</button><button data-v="side">Side</button><button data-v="front">Front</button><button data-v="rear">Rear</button><button data-v="under">Inside</button></div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
+
+const V3 = THREE.Vector3, S = 0.01; // 1 unit = 100 mm
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+
+// ---------- studio background ----------
+{
+  const c = document.createElement("canvas"); c.width = 8; c.height = 512;
+  const g = c.getContext("2d"); const gr = g.createLinearGradient(0, 0, 0, 512);
+  gr.addColorStop(0, "#FDFEFF"); gr.addColorStop(0.55, "#EDF2F6"); gr.addColorStop(1, "#CDD7DF");
+  g.fillStyle = gr; g.fillRect(0, 0, 8, 512);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; scene.background = t;
+}
+
+// ---------- studio environment (soft boxes) for reflections ----------
+function makeEnv() {
+  const s = new THREE.Scene();
+  const room = new THREE.Mesh(new THREE.BoxGeometry(40, 20, 40), new THREE.MeshBasicMaterial({ color: 0x59636c, side: THREE.BackSide }));
+  room.position.y = 8; s.add(room);
+  const panel = (w, h, pos, k, col = 0xffffff) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(k), side: THREE.DoubleSide }));
+    m.position.set(...pos); m.lookAt(0, 0, 0); s.add(m);
+  };
+  panel(16, 12, [0, 14, 2], 5.0);
+  panel(3.2, 14, [-11, 6, 5], 7.0);
+  panel(3.2, 14, [11, 6, 3], 6.0);
+  panel(14, 3, [0, 1.5, 14], 2.2);
+  panel(9, 7, [0, 6, -14], 2.6, 0xf6ffd8);
+  return s;
+}
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(makeEnv(), 0.03).texture;
+
+// ---------- procedural textures ----------
+function canvasTex(w, h, draw, repeat) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h; draw(c.getContext("2d"), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(...repeat); }
+  return t;
+}
+const noiseTex = (() => {
+  const t = canvasTex(256, 256, (g, w, h) => {
+    const im = g.createImageData(w, h);
+    for (let i = 0; i < w * h; i++) { const v = 128 + (Math.random() - 0.5) * 70; im.data.set([v, v, v, 255], i * 4); }
+    g.putImageData(im, 0, 0);
+  }, [6, 6]);
+  t.colorSpace = THREE.NoColorSpace; return t;
+})();
+const weaveTex = canvasTex(64, 128, (g, w, h) => {
+  g.fillStyle = "#23282D"; g.fillRect(0, 0, w, h);
+  for (let y = 0; y < h; y += 4) { g.fillStyle = y % 8 ? "#2B3137" : "#1B1F23"; g.fillRect(0, y, w, 2); }
+  g.fillStyle = "#3A424A"; g.fillRect(3, 0, 2, h); g.fillRect(w - 5, 0, 2, h);
+}, [1, 1]);
+const gridTex = canvasTex(256, 256, (g, w, h) => {
+  g.fillStyle = "#14181C"; g.fillRect(0, 0, w, h);
+  g.fillStyle = "#6D7780";
+  for (let y = 12, r = 0; y < h; y += 24, r++) for (let x = (r % 2) * 12 + 12; x < w; x += 24) { g.beginPath(); g.arc(x, y, 6.5, 0, 7); g.fill(); }
+});
+const decalTex = canvasTex(1024, 512, (g, w, h) => {
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = "#F4F8FA"; g.font = "bold 190px 'DejaVu Sans', Arial"; g.textBaseline = "middle";
+  g.fillText("FAMS", 70, 200);
+  g.fillStyle = "#DBFF00";
+  g.font = "600 62px 'DejaVu Sans', Arial"; g.fillText("SMART HELMET", 76, 360);
+  g.strokeStyle = "#DBFF00"; g.lineWidth = 16; g.lineCap = "round";
+  for (let i = 1; i <= 3; i++) { g.beginPath(); g.arc(820, 220, 40 * i, -0.9, 0.9); g.stroke(); }
+  g.beginPath(); g.arc(820, 220, 12, 0, 7); g.fill();
+});
+
+// ---------- materials ----------
+const shellMat = new THREE.MeshPhysicalMaterial({ color: "#0F2E45", roughness: 0.34, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.06, bumpMap: noiseTex, bumpScale: 0.12, side: THREE.DoubleSide });
+const linerMat = new THREE.MeshStandardMaterial({ color: "#D9DDE1", roughness: 0.95, bumpMap: noiseTex, bumpScale: 1.2, side: THREE.DoubleSide });
+const limeMat = new THREE.MeshPhysicalMaterial({ color: "#DBFF00", roughness: 0.42, clearcoat: 0.4, clearcoatRoughness: 0.2 });
+const plasticMat = new THREE.MeshPhysicalMaterial({ color: "#252A30", roughness: 0.5, clearcoat: 0.15, bumpMap: noiseTex, bumpScale: 0.4 });
+const rubberMat = new THREE.MeshStandardMaterial({ color: "#1A1D21", roughness: 0.8 });
+const steelMat = new THREE.MeshStandardMaterial({ color: "#C8CED3", roughness: 0.28, metalness: 1.0 });
+const alMat = new THREE.MeshStandardMaterial({ color: "#8E979F", roughness: 0.4, metalness: 1.0 });
+const grillMat = new THREE.MeshStandardMaterial({ map: gridTex, roughness: 0.6, metalness: 0.4 });
+const strapMat = new THREE.MeshStandardMaterial({ map: weaveTex, roughness: 0.9, side: THREE.DoubleSide });
+const ledMat = new THREE.MeshStandardMaterial({ color: "#7DFF8F", emissive: "#3DFF66", emissiveIntensity: 3.0 });
+const decalMat = new THREE.MeshStandardMaterial({ map: decalTex, transparent: true, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: -4 });
+for (const m of [shellMat, linerMat, limeMat, plasticMat, rubberMat, steelMat, alMat, strapMat, grillMat]) m.envMapIntensity = 0.9;
+
+const helmet = new THREE.Group(); scene.add(helmet);
+const add = (m, g = helmet) => { m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); g.add(m); return m; };
+const rbox = (w, h, d, r, mat) => new THREE.Mesh(new RoundedBoxGeometry(w * S, h * S, d * S, 4, r * S), mat);
+
+// ---------- shell: parametric surface (phi around, theta rim -> crown) ----------
+const SH = { A: 100, H: 108, dL: 0, dY: 0 };
+const LI = { A: 91, H: 90, dL: -9, dY: 8 };
+function P(phi, th, k = SH) {
+  const h = Math.pow(Math.max(Math.cos(th), 0), 0.78), v = Math.pow(Math.sin(th), 0.9);
+  const x = k.A * h * Math.sin(phi);
+  const z = (122 - 9 * Math.cos(phi) + k.dL) * h * Math.cos(phi) - 4;
+  const y = k.H * v - 18 * (1 - Math.cos(phi)) / 2 * Math.pow(Math.max(Math.cos(th), 0), 1.6) + k.dY;
+  return new V3(x * S, y * S, z * S);
+}
+function surfGeo(k) {
+  const NP = 180, NT = 64, pos = [], idx = [];
+  for (let j = 0; j <= NT; j++) for (let i = 0; i <= NP; i++) {
+    const p = P((i / NP) * Math.PI * 2, (j / NT) * Math.PI / 2, k); pos.push(p.x, p.y, p.z);
+  }
+  for (let j = 0; j < NT; j++) for (let i = 0; i < NP; i++) {
+    const a = j * (NP + 1) + i, b = a + 1, c = a + NP + 1, d = c + 1;
+    idx.push(a, b, c, b, d, c);
+  }
+  let g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  const uv = []; for (let j = 0; j <= NT; j++) for (let i = 0; i <= NP; i++) uv.push(i / NP * 4, j / NT * 2);
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g = mergeVertices(g, 1e-5); g.computeVertexNormals(); return g;
+}
+add(new THREE.Mesh(surfGeo(SH), shellMat));
+add(new THREE.Mesh(surfGeo(LI), linerMat));
+
+function frame(phi, th, k = SH) {
+  const e = 1e-3;
+  const tp = P(phi + e, th, k).sub(P(phi - e, th, k));
+  const tt = P(phi, th + e, k).sub(P(phi, th - e, k));
+  const n = new V3().crossVectors(tp, tt).normalize();
+  const y = tt.normalize(); y.sub(n.clone().multiplyScalar(y.dot(n))).normalize();
+  const x = new V3().crossVectors(y, n);
+  return { p: P(phi, th, k), n, y, x };
+}
+function mount(obj, phi, th, off = 0, k = SH) {
+  const f = frame(phi, th, k);
+  obj.position.copy(f.p).addScaledVector(f.n, off * S);
+  obj.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(f.x, f.y, f.n));
+  return f;
+}
+
+// rim edge guard
+{
+  const pts = []; for (let i = 0; i < 120; i++) pts.push(P(i / 120 * Math.PI * 2, 0.0).add(new V3(0, 0.4 * S, 0)));
+  add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 360, 3.4 * S, 12, true), rubberMat));
+}
+
+// vents: 3 ribs x 3 dark inlay slots, placed by ray-casting onto the crown
+scene.updateMatrixWorld(true);
+{
+  const shellMesh = helmet.children[0], rc = new THREE.Raycaster();
+  const slotMat = new THREE.MeshStandardMaterial({ color: "#07090B", roughness: 0.85 });
+  for (const xo of [-32, 0, 32]) for (const zo of [-36, -8, 20]) {
+    rc.set(new V3(xo * S, 6, zo * S), new V3(0, -1, 0));
+    const hit = rc.intersectObject(shellMesh)[0]; if (!hit) continue;
+    const n = hit.face.normal.clone().normalize();
+    const yAx = new V3(0, 0, 1).sub(n.clone().multiplyScalar(n.z)).normalize();
+    const xAx = new V3().crossVectors(yAx, n);
+    const slot = rbox(11, 22, 3, 1.6, slotMat);
+    slot.position.copy(hit.point).addScaledVector(n, -0.5 * S);
+    slot.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAx, yAx, n));
+    add(slot);
+  }
+}
+
+// ---------- visor / peak ----------
+const visorY = 3.0;
+{
+  const inner = [], outer = [];
+  for (let d = -64; d <= 64; d += 4) {
+    const phi = d * Math.PI / 180;
+    const rx = 100 * Math.sin(phi) * 0.95, rz = (113 * Math.cos(phi) - 4) * 0.93;
+    const L = 36 * Math.pow(Math.max(Math.cos(phi * 1.35), 0.05), 0.8);
+    const nx = Math.sin(phi) / 100, nz = Math.cos(phi) / 113, nl = Math.hypot(nx, nz);
+    inner.push([rx, rz]); outer.push([100 * Math.sin(phi) + nx / nl * L, 113 * Math.cos(phi) - 4 + nz / nl * L]);
+  }
+  const sh = new THREE.Shape();
+  inner.forEach(([x, z], i) => i ? sh.lineTo(x * S, -z * S) : sh.moveTo(x * S, -z * S));
+  for (let i = outer.length - 1; i >= 0; i--) sh.lineTo(outer[i][0] * S, -outer[i][1] * S);
+  const g = new THREE.ExtrudeGeometry(sh, { depth: 3 * S, bevelEnabled: true, bevelSize: 1.2 * S, bevelThickness: 1.2 * S, bevelSegments: 3, curveSegments: 4 });
+  g.rotateX(-Math.PI / 2);
+  const v = new THREE.Mesh(g, shellMat); v.position.y = visorY * S; v.rotation.x = 0.11; add(v);
+  const pts = outer.map(([x, z]) => new V3(x * S, (visorY + 2.2) * S - (z * S) * 0.11, z * S));
+  add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 120, 1.3 * S, 8), limeMat));
+}
+
+// ---------- HC-SR04 module in printed enclosure ----------
+function sensorModule() {
+  const g = new THREE.Group();
+  g.add(rbox(60, 30, 22, 4, plasticMat));
+  const face = rbox(56, 26, 3, 1.6, limeMat); face.position.z = 11.2 * S; g.add(face);
+  for (const x of [-13.5, 13.5]) {
+    const can = new THREE.Mesh(new THREE.CylinderGeometry(8.2 * S, 8.2 * S, 15 * S, 48, 1, true), steelMat);
+    can.rotation.x = Math.PI / 2; can.position.set(x * S, 0, 14 * S); g.add(can);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(8.4 * S, 1.1 * S, 10, 48), rubberMat);
+    ring.position.set(x * S, 0, 20.9 * S); g.add(ring);
+    const mesh = new THREE.Mesh(new THREE.CircleGeometry(7.6 * S, 48), grillMat);
+    mesh.position.set(x * S, 0, 20.6 * S); g.add(mesh);
+    const inner = new THREE.Mesh(new THREE.CylinderGeometry(7.6 * S, 7.6 * S, 0.8 * S, 48), alMat);
+    inner.rotation.x = Math.PI / 2; inner.position.set(x * S, 0, 20 * S); g.add(inner);
+  }
+  for (const [sx, sy] of [[-25, 10.5], [25, 10.5], [-25, -10.5], [25, -10.5]]) {
+    const sc = new THREE.Mesh(new THREE.CylinderGeometry(1.5 * S, 1.5 * S, 1 * S, 16), steelMat);
+    sc.rotation.x = Math.PI / 2; sc.position.set(sx * S, sy * S, 13 * S); g.add(sc);
+  }
+  const gland = new THREE.Mesh(new THREE.CylinderGeometry(4 * S, 5 * S, 8 * S, 20), rubberMat);
+  gland.rotation.x = Math.PI / 2; gland.position.set(0, 0, -14 * S); g.add(gland);
+  return g;
+}
+
+// forward sensor: on a shell-colour pedestal at the brow, looking horizontally ahead
+{
+  const f = frame(0, 0.40);
+  const ped = rbox(48, 34, 26, 5, shellMat);
+  ped.position.copy(f.p).add(new V3(0, 0, 3 * S)); ped.rotation.x = -0.18; add(ped);
+  const sm = sensorModule(); sm.position.set(0, f.p.y, f.p.z + 17 * S); add(sm);
+}
+// downward sensor: hung under the peak, tilted 45 degrees to the ground
+{
+  const sm = sensorModule(); sm.position.set(0, -42 * S, 138 * S); sm.rotation.x = Math.PI / 4; add(sm);
+  const br = rbox(34, 14, 20, 3, plasticMat); br.position.set(0, -20 * S, 128 * S); add(br);
+  for (const sx of [-1, 1]) { const arm = rbox(4, 22, 16, 1.5, plasticMat); arm.position.set(sx * 20 * S, -28 * S, 130 * S); add(arm); }
+}
+
+// ---------- rear controller pod ----------
+{
+  const pod = new THREE.Group();
+  pod.add(rbox(80, 54, 26, 7, plasticMat));
+  const band = rbox(88.4, 7, 28.4, 3, limeMat); band.position.y = 15 * S; pod.add(band);
+  for (let i = -3; i <= 3; i++) { const sl = rbox(3.2, 22, 2, 1.2, rubberMat); sl.position.set(i * 9 * S, -8 * S, 14 * S); pod.add(sl); }
+  const usb = rbox(13, 5.5, 6, 2, new THREE.MeshStandardMaterial({ color: "#050607", roughness: 0.7 })); usb.position.set(-24 * S, -30.4 * S, 0); pod.add(usb);
+  const usbFrame = rbox(15, 7.5, 3, 2, alMat); usbFrame.position.set(-24 * S, -29.6 * S, 0); pod.add(usbFrame);
+  const sw = rbox(15, 3.5, 7, 1.6, limeMat); sw.position.set(26 * S, -30.4 * S, 0); pod.add(sw);
+  const led = new THREE.Mesh(new THREE.SphereGeometry(2.6 * S, 20, 20), ledMat); led.position.set(31 * S, 3 * S, 14 * S); pod.add(led);
+  mount(pod, Math.PI, 0.5, 10); add(pod);
+}
+// rear size dial
+{
+  const d = new THREE.Group();
+  d.add(rbox(52, 30, 12, 5, plasticMat));
+  const knob = new THREE.Mesh(new THREE.CylinderGeometry(15 * S, 15 * S, 9 * S, 64), limeMat); knob.rotation.x = Math.PI / 2; knob.position.z = 8 * S; d.add(knob);
+  for (let i = 0; i < 24; i++) { const a = i / 24 * Math.PI * 2; const r = rbox(2.2, 3.4, 9, 0.6, limeMat); r.position.set(Math.cos(a) * 15.4 * S, Math.sin(a) * 15.4 * S, 8 * S); r.rotation.z = a; d.add(r); }
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(6.5 * S, 6.5 * S, 1.5 * S, 32), plasticMat); cap.rotation.x = Math.PI / 2; cap.position.z = 13 * S; d.add(cap);
+  mount(d, Math.PI, 0.1, 2); add(d);
+}
+
+// ---------- buzzer pod (right ear) ----------
+{
+  const b = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(18 * S, 20 * S, 10 * S, 64), plasticMat); body.rotation.x = Math.PI / 2; b.add(body);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(15.5 * S, 1.8 * S, 12, 64), limeMat); ring.position.z = 5.4 * S; b.add(ring);
+  const gr = new THREE.Mesh(new THREE.CircleGeometry(14.4 * S, 64), grillMat); gr.position.z = 5.2 * S; b.add(gr);
+  mount(b, Math.PI / 2 + 0.05, 0.2, 4); add(b);
+}
+
+// ---------- decal ----------
+{
+  const d = new THREE.Mesh(new THREE.PlaneGeometry(82 * S, 41 * S), decalMat);
+  mount(d, 1.0, 0.5, 0.6); helmet.add(d);
+}
+
+// ---------- cable channel (right side) with clips ----------
+{
+  const pts = [];
+  const f0 = frame(0, 0.95); pts.push(f0.p.clone().addScaledVector(f0.n, 3 * S));
+  for (let d = 10; d <= 168; d += 6) {
+    const ph = d * Math.PI / 180, th = 0.93 + 0.06 * Math.sin(ph);
+    const f = frame(ph, th); pts.push(f.p.clone().addScaledVector(f.n, 3.2 * S));
+  }
+  const curve = new THREE.CatmullRomCurve3(pts);
+  add(new THREE.Mesh(new THREE.TubeGeometry(curve, 160, 3.2 * S, 12), rubberMat));
+  for (const t of [0.12, 0.3, 0.5, 0.7, 0.88]) {
+    const p = curve.getPoint(t), tg = curve.getTangent(t);
+    const clip = rbox(11, 3, 11, 1.4, plasticMat); clip.position.copy(p);
+    clip.quaternion.setFromUnitVectors(new V3(0, 1, 0), p.clone().normalize()); clip.lookAt(p.clone().add(tg)); helmet.add(clip);
+  }
+  const lead = new THREE.CatmullRomCurve3([new V3(0, 0.55, 1.12), new V3(0.0, 0.62, 1.02), f0.p.clone().addScaledVector(f0.n, 3 * S)]);
+  add(new THREE.Mesh(new THREE.TubeGeometry(lead, 24, 2.4 * S, 10), rubberMat));
+}
+
+// ---------- webbing + chin straps ----------
+function ribbon(points, width, thick, centre) {
+  const c = new THREE.CatmullRomCurve3(points); const n = 90; const ps = c.getSpacedPoints(n);
+  const pos = [], uv = [], idx = []; let len = 0;
+  for (let i = 0; i <= n; i++) {
+    const p = ps[i]; if (i) len += p.distanceTo(ps[i - 1]);
+    const T = c.getTangentAt(i / n);
+    const N = centre.clone().sub(p).normalize();
+    const side = new V3().crossVectors(T, N).normalize();
+    const nn = new V3().crossVectors(side, T).normalize();
+    const hw = width / 2 * S, ht = thick / 2 * S;
+    for (const [sx, sy] of [[1, 1], [-1, 1], [-1, -1], [1, -1]])
+      pos.push(...p.clone().addScaledVector(side, sx * hw).addScaledVector(nn, sy * ht).toArray());
+    for (let k = 0; k < 4; k++) uv.push(k % 3 === 0 ? 1 : 0, len * 6);
+  }
+  for (let i = 0; i < n; i++) for (let k = 0; k < 4; k++) {
+    const a = i * 4 + k, b = i * 4 + (k + 1) % 4, cc = a + 4, d = b + 4;
+    idx.push(a, cc, b, b, cc, d);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
+  return new THREE.Mesh(g, strapMat);
+}
+const head = new V3(0, -0.1, 0);
+for (const sx of [-1, 1]) {
+  const aF = P(sx * 52 * Math.PI / 180, 0.0), aR = P(sx * 128 * Math.PI / 180, 0.0);
+  const J = new V3(sx * 0.9, -0.62, 0.06);
+  const front = [aF.clone(), new V3(sx * 0.98, -0.3, 0.52), new V3(sx * 0.95, -0.5, 0.26), J];
+  const rear = [aR.clone(), new V3(sx * 1.0, -0.32, -0.42), new V3(sx * 0.97, -0.5, -0.2), J];
+  const chin = [J, new V3(sx * 0.78, -0.95, 0.2), new V3(sx * 0.46, -1.17, 0.5), new V3(sx * 0.2, -1.26, 0.62), new V3(sx * 0.04, -1.28, 0.66)];
+  add(ribbon(front, 15, 2, head)); add(ribbon(rear, 15, 2, head)); add(ribbon(chin, 17, 2.4, head));
+  const sp = rbox(21, 17, 3.5, 2, plasticMat); sp.position.copy(J).add(new V3(sx * 0.02, 0, 0)); sp.lookAt(0, J.y, 0); add(sp);
+  const spl = rbox(18, 3, 4, 1.2, limeMat); spl.position.copy(J); spl.lookAt(0, J.y, 0); spl.translateZ(0.025); add(spl);
+  for (const a of [aF, aR]) { const riv = rbox(14, 12, 3, 2, plasticMat); riv.position.copy(a).add(new V3(sx * -0.002, 0.0, 0)); riv.lookAt(0, a.y, 0); riv.rotateY(Math.PI); add(riv); }
+  const adj = rbox(24, 13, 4, 2, plasticMat); adj.position.set(sx * 0.7, -1.07, 0.32); adj.lookAt(0, -1.2, 0.5); add(adj);
+}
+// side-release buckle
+{
+  const b = new THREE.Group();
+  const f = rbox(30, 18, 11, 3.5, plasticMat); f.position.x = -10 * S; b.add(f);
+  const m = rbox(22, 12, 6, 2.5, plasticMat); m.position.x = 12 * S; b.add(m);
+  const btn = rbox(11, 8, 3.5, 1.6, limeMat); btn.position.set(-10 * S, 0, 6.6 * S); b.add(btn);
+  const pin = rbox(12, 4, 3, 1, steelMat); b.add(pin);
+  b.position.set(0, -1.28, 0.68); b.rotation.x = -0.3; add(b);
+}
+
+// ---------- ground shadow + lights ----------
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.ShadowMaterial({ opacity: 0.17 }));
+floor.rotation.x = -Math.PI / 2; floor.position.y = -2.3; floor.receiveShadow = true; scene.add(floor);
+const key = new THREE.DirectionalLight("#FFFFFF", 2.6); key.position.set(4.5, 7.5, 5.0);
+key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.01;
+key.shadow.radius = 6;
+Object.assign(key.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 0.5, far: 20 });
+scene.add(key);
+const fill = new THREE.DirectionalLight("#DCE9FF", 0.5); fill.position.set(-4, 2, 3); scene.add(fill);
+scene.add(new THREE.HemisphereLight("#FFFFFF", "#9AA8B4", 0.35));
+
+// ---------- camera + controls ----------
+const VIEWS = {
+  hero:  { pos: [4.7, 2.55, 6.4], look: [0.0, -0.05, 0.1] },
+  side:  { pos: [9.0, 0.35, 0.3], look: [0, -0.05, 0.0] },
+  front: { pos: [0.0, -0.45, 9.5], look: [0, -0.1, 0] },
+  rear:  { pos: [4.6, 1.9, -7.6], look: [0, -0.05, 0] },
+  under: { pos: [0.9, -8.2, 4.4], look: [0, -0.2, 0.1] },
+};
+const cam = new THREE.PerspectiveCamera(23, innerWidth / innerHeight, 0.1, 100);
+const controls = new OrbitControls(cam, renderer.domElement);
+controls.enableDamping = true; controls.minDistance = 3; controls.maxDistance = 18;
+function setView(name) {
+  const v = VIEWS[name]; cam.position.set(...v.pos); controls.target.set(...v.look); controls.update();
+}
+setView("hero");
+document.querySelectorAll("#bar button").forEach(b => b.onclick = () => setView(b.dataset.v));
+addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); });
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, cam); });
+window.__ready = true;
+</script></body></html>
